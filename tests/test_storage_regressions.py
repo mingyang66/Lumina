@@ -535,68 +535,78 @@ class ConfigTests(unittest.TestCase):
         self.assertEqual(written['db_path'], 'data/lumina.db')
         self.assertNotIn('money_crypto', written)
 
-    def test_frozen_bootstrap_uses_bundle_then_stable_config(self):
+    def test_frozen_bootstrap_uses_bundle_template_and_leaves_exe_config_absent(self):
         executable = self.root / 'portable' / 'Lumina.exe'
+        executable.parent.mkdir(parents=True)
         bundle = self.root / 'unpack'
-        self.write_config(bundle / 'config.json')
-        self.write_config(executable.parent / 'config.json', 'old/history.db')
-        legacy_config = (executable.parent / 'config.json').read_bytes()
-        legacy = executable.parent / 'data' / 'history.db'
-        legacy.parent.mkdir()
-        legacy.write_bytes(b'old')
-        cwd_db = self.root / 'data' / 'history.db'
-        cwd_db.parent.mkdir()
-        cwd_db.write_bytes(b'cwd')
+        self.write_config(bundle / 'config.example.json', 'data/lumina.db')
+        local_config = self.root / 'local' / 'Lumina' / 'config.json'
+        self.write_config(local_config, 'old/history.db')
+        local_before = local_config.read_bytes()
         with patch.object(sys, 'frozen', True, create=True), \
                 patch.object(sys, '_MEIPASS', str(bundle), create=True), \
                 patch.object(sys, 'executable', str(executable)), \
                 patch.dict(os.environ, {'LOCALAPPDATA': str(self.root / 'local')}):
             stable = Path(settings.default_config_path())
+            self.assertEqual(
+                stable, executable.parent / 'data' / 'settings.json')
             cfg = settings.load_config()
-            target = str(stable.parent / 'data' / 'history.db')
-            self.assertNotIn(str(bundle), str(stable))
-            self.assertTrue(stable.is_file())
+            target = str(executable.parent / 'data' / 'lumina.db')
             self.assertEqual(cfg['db_path'], target)
             self.assertFalse(Path(target).exists())
+            self.assertFalse((executable.parent / 'config.json').exists())
+            self.assertTrue(stable.is_file())
+            self.assertEqual(stable.parent, Path(target).parent)
             written = json.loads(stable.read_text(encoding='utf-8'))
-            # db_path 写回时折成相对写法（见 settings._relative_db_path），
-            # 因此比较「解析后的绝对路径」与「其余字段原样」。
+            self.assertEqual(written['db_path'], 'data/lumina.db')
             self.assertEqual(settings.load_config(stable)['db_path'], cfg['db_path'])
-            self.assertEqual({k: v for k, v in written.items() if k != 'db_path'},
-                             {k: v for k, v in cfg.items() if k != 'db_path'})
             cfg['autostart'] = True
             settings.save_config(cfg)
-            (bundle / 'config.json').unlink()
+            (bundle / 'config.example.json').unlink()
             os.chdir(executable.parent)
             self.assertEqual(settings.load_config(), cfg)
-        self.assertEqual((executable.parent / 'config.json').read_bytes(), legacy_config)
-        self.assertEqual(legacy.read_bytes(), b'old')
-        self.assertEqual(cwd_db.read_bytes(), b'cwd')
+        self.assertEqual(local_config.read_bytes(), local_before)
 
-    def test_frozen_bootstrap_does_not_fallback_to_executable_config(self):
+    def test_frozen_without_template_ignores_legacy_localappdata_config(self):
         executable = self.root / 'portable' / 'Lumina.exe'
         bundle = self.root / 'unpack'
         bundle.mkdir()
-        self.write_config(executable.parent / 'config.json')
+        local_config = self.root / 'local' / 'Lumina' / 'config.json'
+        self.write_config(local_config, 'old/history.db')
         with patch.object(sys, 'frozen', True, create=True), \
                 patch.object(sys, '_MEIPASS', str(bundle), create=True), \
                 patch.object(sys, 'executable', str(executable)), \
                 patch.dict(os.environ, {'LOCALAPPDATA': str(self.root / 'local')}):
             with self.assertRaises(FileNotFoundError):
                 settings.load_config()
+            self.assertFalse((executable.parent / 'config.json').exists())
             self.assertFalse(Path(settings.default_config_path()).exists())
+            self.assertTrue(local_config.exists())
 
-    def test_frozen_new_database_ignores_template_unpack_dir(self):
+    def test_frozen_database_is_created_next_to_exe(self):
         executable = self.root / 'portable' / 'Lumina.exe'
         bundle = self.root / 'unpack'
-        self.write_config(bundle / 'config.json')
+        self.write_config(bundle / 'config.example.json', 'data/lumina.db')
+        (bundle / 'data').mkdir()
+        (bundle / 'data' / 'schema.sql').write_bytes(
+            (Path(__file__).resolve().parent.parent / 'data' / 'schema.sql').read_bytes())
         with patch.object(sys, 'frozen', True, create=True), \
                 patch.object(sys, '_MEIPASS', str(bundle), create=True), \
                 patch.object(sys, 'executable', str(executable)), \
                 patch.dict(os.environ, {'LOCALAPPDATA': str(self.root / 'local')}):
-            stable = Path(settings.default_config_path())
             cfg = settings.load_config()
-            self.assertEqual(cfg['db_path'], str(stable.parent / 'data' / 'history.db'))
+            db = Database(cfg['db_path'])
+            try:
+                db.init_schema()
+                expected = executable.parent / 'data' / 'lumina.db'
+                self.assertEqual(Path(db.path), expected)
+                self.assertTrue(expected.is_file())
+                self.assertFalse((bundle / 'data' / 'lumina.db').exists())
+                self.assertFalse((executable.parent / 'config.json').exists())
+                self.assertTrue(
+                    (executable.parent / 'data' / 'settings.json').is_file())
+            finally:
+                db.close()
 
     def test_autostart_uses_stable_config_without_registry_access(self):
         fake_registry = unittest.mock.MagicMock()

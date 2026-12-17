@@ -6,12 +6,20 @@ import sys
 import tempfile
 
 
+def _exe_dir():
+    return os.path.dirname(os.path.abspath(sys.executable))
+
+
+def _database_base_dir(config_path):
+    """Relative db_path is project-relative in source, exe-relative when frozen."""
+    return _exe_dir() if getattr(sys, 'frozen', False) else os.path.dirname(config_path)
+
+
 def default_config_path():
     if getattr(sys, 'frozen', False):
-        base = os.environ.get('LOCALAPPDATA') or os.environ.get('APPDATA')
-        if not base:
-            base = os.path.join(os.path.expanduser('~'), '.lumina')
-        return os.path.abspath(os.path.join(base, 'Lumina', 'config.json'))
+        # 打包版把内嵌 config.json 当只读初始模板；可写运行期设置与数据库
+        # 一同放在 exe 同级的 data 目录。
+        return os.path.join(_exe_dir(), 'data', 'settings.json')
     return os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'config.json')
 
 
@@ -19,7 +27,7 @@ def _resolve_db_path(cfg, config_path):
     raw = os.fspath(cfg['db_path'])
     result = dict(cfg)
     if raw != ':memory:' and not os.path.isabs(raw):
-        result['db_path'] = os.path.abspath(os.path.join(os.path.dirname(config_path), raw))
+        result['db_path'] = os.path.abspath(os.path.join(_database_base_dir(config_path), raw))
     return result
 
 AUTOSTART_VALUE = "Lumina"
@@ -76,7 +84,7 @@ def load_config(path=None):
     source = path
     if bootstrap:
         bundle_dir = sys._MEIPASS
-        # 首次启动仅使用 bundle 默认模板，后续读取稳定配置。
+        # 首次启动仅使用 bundle 内嵌模板，并在用户目录建立可写副本。
         source = _first_existing(os.path.join(bundle_dir, 'config.json'),
                                  os.path.join(bundle_dir, 'config.example.json'))
         if source is None:
@@ -102,20 +110,20 @@ def load_config(path=None):
     return cfg
 
 
-def _relative_db_path(cfg, directory):
-    """把落在配置目录内的绝对 db_path 折回相对写法。
+def _relative_db_path(cfg, directory, db_base=None):
+    """把落在数据库基准目录内的绝对 db_path 折回相对写法。
 
     ``load_config`` 会把相对路径解析成绝对路径（运行期必须），而 ``save_config``
     写回的是这份内存副本。不折回去的话，改一次设置（闹钟、面板尺寸、密匣口令）
     就会把仓库里的 ``"db_path": "data/lumina.db"`` 改成开发机的绝对路径，
-    打包进 exe 后换台机器就指向不存在的盘符。指向配置目录之外的绝对路径
-    （用户有意指定）保持原样。
+    打包进 exe 后换台机器就指向不存在的盘符。源码版基准是配置目录，打包版基准
+    是 exe 所在目录；指向基准目录之外的绝对路径（用户有意指定）保持原样。
     """
     raw = cfg.get("db_path")
     if not isinstance(raw, str) or raw == ":memory:" or not os.path.isabs(raw):
         return cfg
     try:
-        relative = os.path.relpath(raw, directory)
+        relative = os.path.relpath(raw, db_base or directory)
     except ValueError:      # 跨盘符，折不了
         return cfg
     if os.path.isabs(relative) or relative.startswith(os.pardir):
@@ -134,7 +142,7 @@ def save_config(cfg, path=None):
         with tempfile.NamedTemporaryFile(mode='w', encoding='utf-8', dir=directory,
                                          delete=False) as stream:
             temporary = stream.name
-            json.dump(_relative_db_path(cfg, directory), stream,
+            json.dump(_relative_db_path(cfg, directory, _database_base_dir(path)), stream,
                       ensure_ascii=False, indent=2)
         os.replace(temporary, path)
     finally:

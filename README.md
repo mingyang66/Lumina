@@ -753,12 +753,34 @@ LUMINA 字样，与托盘图标同源），存成含 16/32/48/256 四种尺寸�
 
 # 打包命令
 
-用 PyInstaller 打成单文件 Windows 程序。**构建入口只有 `Lumina.spec`**（图标、
-版本资源、数据文件都写在里面），不要再手敲一长串命令行参数——两套口径必然漂。
+用 PyInstaller 打成单文件 Windows 程序。首次打包先安装打包期依赖（不在 `requirements.txt` 里）：
 
 ```powershell
-.venv\Scripts\python.exe -m pip install pyinstaller      # 打包依赖，不在 requirements.txt 里
-.venv\Scripts\python.exe -m PyInstaller --clean --noconfirm Lumina.spec
+py.exe -m pip install pyinstaller
+```
+
+**完整 exe 打包命令：**
+
+```powershell
+py.exe -m PyInstaller --clean --noconfirm --onefile --windowed --name "Lumina" `
+    --icon "lumina-app.ico" `
+    --version-file "version_info.txt" `
+    --add-data "config.json;." `
+    --add-data "data/schema.sql;data" `
+    --hidden-import "tkinter" `
+    --hidden-import "_tkinter" `
+    --hidden-import "PIL" `
+    --hidden-import "PIL.Image" `
+    --hidden-import "pytesseract" `
+    main.py
+```
+
+这条命令生成 `dist/Lumina.exe`。打包前请确认 `config.json` 是当前要发布的干净配置：`db_path` 使用相对路径 `data/lumina.db`，且不包含本机的密匣密钥信封。
+
+日常发布也可以使用仓库自带的 `Lumina.spec`（规格里的数据文件使用 `config.example.json`）：
+
+```powershell
+py.exe -m PyInstaller --clean --noconfirm Lumina.spec
 ```
 
 产物在 `dist/Lumina.exe`。`Lumina.spec` 里固化的东西：
@@ -770,12 +792,15 @@ LUMINA 字样，与托盘图标同源），存成含 16/32/48/256 四种尺寸�
 | `datas=[('config.example.json','.'), ('data/schema.sql','data')]` | 只带配置**模板**与建表脚本 |
 | `hiddenimports=[..., 'pytesseract']` | 截图提取文字用；该导入在函数内部，PyInstaller 需要显式声明 |
 
-> **`config.json` 既不进仓库，也不打进 exe。**
-> 它是用户数据：运行期会被改写（闹钟、面板尺寸、密匣口令），而且含有密匣的
-> `salt` / `wrapped_key`。首次启动时 `settings.load_config()` 从
-> `config.example.json` 生成 `%LOCALAPPDATA%/Lumina/config.json`；模板里的
-> `db_path` 是相对路径 `data/lumina.db`，按配置文件所在目录解析 —— 换台机器
-> 不会指向开发机的盘符，也不需要打包前再手改一次。
+> **内嵌的 `config.json` / `config.example.json` 只作为初始模板，exe 同级不会再生成 `config.json`。**
+> 完整命令用 `--add-data "config.json;."` 把当前配置作为初始模板打进 exe；`Lumina.spec`
+> 则使用 `config.example.json`。首次启动时，`settings.load_config()` 会从包内读取初始模板，
+> 并把可写的运行期配置写到 **exe 同级的 `data\settings.json`**；之后闹钟、面板尺寸、
+> 密匣密钥信封等修改都保存在这里。因此打包前必须确认打入的配置是干净的发布模板
+> （`db_path` 为相对路径 `data/lumina.db`，且不含本机的 `salt` / `wrapped_key`）。
+>
+> 打包版的相对 `db_path` 固定按 exe 所在目录解析，因此数据库仍落在 **exe 同级的 `data` 目录**：
+> `Lumina.exe` 旁边的 `data/lumina.db`。打包后请把 exe 放在可写目录（不要放进 `Program Files`）。
 
 其余与构建相关的说明：
 
@@ -929,7 +954,7 @@ Removing compatibility code does not delete existing databases, configurations, 
 
 ## Path Configuration
 
-Database path is configured by `db_path` in `config.json` and resolved by `lumina/settings.py`:
+Database path is configured by `db_path` in the active configuration and resolved by `lumina/settings.py`:
 
 ```json
 {
@@ -937,9 +962,9 @@ Database path is configured by `db_path` in `config.json` and resolved by `lumin
 }
 ```
 
-Relative `db_path` values are resolved only against the configuration file's directory. Lumina does not search the executable directory or current working directory for historical databases.
+For source runs, relative `db_path` values are resolved against the project `config.json` directory. For packaged runs, they are resolved against the exe directory (so the default `data/lumina.db` becomes `<exe directory>/data/lumina.db`). Lumina does not search other historical database locations.
 
-In source runs, the default configuration is the project's `config.json`. In packaged runs, the default writable configuration is `%LOCALAPPDATA%/Lumina/config.json`; the first run copies defaults from the bundled template, and later runs use this stable file. The database directory is created when needed.
+In source runs, the default configuration is the project's `config.json`. In packaged runs, `config.json` stays embedded inside the exe as the initial defaults; mutable settings are written to `<exe directory>/data/settings.json`, so no `config.json` is created next to the exe. With the template's relative `db_path`, the database is created at `<exe directory>/data/lumina.db`; the exe directory must be writable for the database and its `file_store`.
 
 Screenshot annotations use only these complete tuples:
 

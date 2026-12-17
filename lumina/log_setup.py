@@ -26,7 +26,7 @@ _log_path = None
 
 
 def log_directory():
-    """日志目录：优先 LOCALAPPDATA，与配置/数据库的落点保持一致。"""
+    """日志目录：固定放在用户可写的 LOCALAPPDATA 下。"""
     base = os.environ.get("LOCALAPPDATA") or os.environ.get("APPDATA")
     if not base:
         base = os.path.join(os.path.expanduser("~"), ".lumina")
