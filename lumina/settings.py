@@ -1,9 +1,42 @@
 import json
 import os
-import shutil
 import subprocess
 import sys
 import tempfile
+
+DEFAULT_CONFIG = {
+    "db_path": "data/lumina.db",
+    "retention_days": 30,
+    "max_rows": 0,
+    "max_text_kb": 512,
+    "max_image_mb": 64,
+    "archive_files": True,
+    "max_file_mb": 100,
+    "hotkey_capture": "ctrl+alt+v",
+    "hotkey_region": "ctrl+alt+s",
+    "hotkey_panel": "alt+v",
+    "capture_monitor": 1,
+    "copy_screenshot_to_clipboard": True,
+    "cleanup_interval_minutes": 60,
+    "popup_enabled": True,
+    "popup_seconds": 3.0,
+    "panel_enabled": True,
+    "panel_width": 1360,
+    "panel_height": 840,
+    "hide_panel_on_capture": False,
+    "download_dir": "",
+    "autostart": False,
+    "alarm_enabled": False,
+    "alarm_label": "闹钟",
+    "alarm_date": "2026-12-31",
+    "alarm_time": "09:00:00",
+    "alarm_lead_minutes": 5,
+    "alarm_repeat": "once",
+    "alarm_style": "soft",
+    "alarm_sound": True,
+    "panel_split": 0.38,
+    "alarm_snooze_minutes": 5,
+}
 
 
 def _exe_dir():
@@ -19,7 +52,7 @@ def default_config_path():
     if getattr(sys, 'frozen', False):
         # 打包版把内嵌 config.json 当只读初始模板；可写运行期设置与数据库
         # 一同放在 exe 同级的 data 目录。
-        return os.path.join(_exe_dir(), 'data', 'settings.json')
+        return os.path.join(_exe_dir(), 'data', 'config.json')
     return os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'config.json')
 
 
@@ -62,19 +95,6 @@ def set_autostart(enabled, config_path):
                           subprocess.list2cmdline(command))
 
 
-def _first_existing(*candidates):
-    for candidate in candidates:
-        if candidate and os.path.isfile(candidate):
-            return candidate
-    return None
-
-
-def example_config_path():
-    """随仓库/安装包发布的配置模板（不含密钥材料）。"""
-    return os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
-                        'config.example.json')
-
-
 def load_config(path=None):
     default_path = default_config_path()
     path = os.path.abspath(path or default_path)
@@ -84,22 +104,17 @@ def load_config(path=None):
     source = path
     if bootstrap:
         bundle_dir = sys._MEIPASS
-        # 首次启动仅使用 bundle 内嵌模板，并在用户目录建立可写副本。
-        source = _first_existing(os.path.join(bundle_dir, 'config.json'),
-                                 os.path.join(bundle_dir, 'config.example.json'))
-        if source is None:
+        # 首次启动使用 bundle 内嵌的 config.json，并在 data 下建立可写副本。
+        source = os.path.join(bundle_dir, 'config.json')
+        if not os.path.isfile(source):
             raise FileNotFoundError(
-                f'安装包里没有配置模板: {os.path.join(bundle_dir, "config.example.json")}')
+                f'安装包里没有内嵌配置: {os.path.join(bundle_dir, "config.json")}')
     elif (not os.path.exists(path)
-          and os.path.normcase(path) == os.path.normcase(default_path)
-          and _first_existing(example_config_path())):
-        # 源码版首次运行：仓库不再跟踪 config.json（它会被改、且含有密匣密钥
-        # 材料），从模板生成一份用户配置，避免新 clone 连启动都抛
-        # FileNotFoundError。
-        source = example_config_path()
-        os.makedirs(os.path.dirname(path), exist_ok=True)
-        shutil.copyfile(source, path)
-        source = path
+            and os.path.normcase(path) == os.path.normcase(default_path)):
+        # 源码版首次运行：config.json 不进仓库，按内置默认值生成一份。
+        cfg = _resolve_db_path(dict(DEFAULT_CONFIG), path)
+        save_config(cfg, path)
+        return cfg
     with open(source, encoding='utf-8') as stream:
         cfg = json.load(stream)
     if not isinstance(cfg, dict):

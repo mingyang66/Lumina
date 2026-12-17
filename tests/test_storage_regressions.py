@@ -523,23 +523,25 @@ class ConfigTests(unittest.TestCase):
                 self.assertEqual(settings.load_config(config)['db_path'], db_path)
                 self.assertEqual(config.read_bytes(), original)
 
-    def test_missing_default_config_is_created_from_example(self):
-        """仓库不再跟踪 config.json：首次运行从 config.example.json 生成。"""
+    def test_missing_default_config_is_created_from_builtin_defaults(self):
+        """仓库不跟踪 config.json：首次运行按代码内默认值生成。"""
         target = self.root / 'config.json'
         self.assertFalse(target.exists())
         with patch.object(settings, 'default_config_path', return_value=str(target)):
             cfg = settings.load_config()
         self.assertTrue(target.is_file())
         self.assertEqual(cfg['db_path'], str(self.root / 'data' / 'lumina.db'))
+        self.assertEqual(cfg['retention_days'], 30)
         written = json.loads(target.read_text(encoding='utf-8'))
         self.assertEqual(written['db_path'], 'data/lumina.db')
+        self.assertEqual(written['panel_split'], 0.38)
         self.assertNotIn('money_crypto', written)
 
     def test_frozen_bootstrap_uses_bundle_template_and_leaves_exe_config_absent(self):
         executable = self.root / 'portable' / 'Lumina.exe'
         executable.parent.mkdir(parents=True)
         bundle = self.root / 'unpack'
-        self.write_config(bundle / 'config.example.json', 'data/lumina.db')
+        self.write_config(bundle / 'config.json', 'data/lumina.db')
         local_config = self.root / 'local' / 'Lumina' / 'config.json'
         self.write_config(local_config, 'old/history.db')
         local_before = local_config.read_bytes()
@@ -549,7 +551,7 @@ class ConfigTests(unittest.TestCase):
                 patch.dict(os.environ, {'LOCALAPPDATA': str(self.root / 'local')}):
             stable = Path(settings.default_config_path())
             self.assertEqual(
-                stable, executable.parent / 'data' / 'settings.json')
+                stable, executable.parent / 'data' / 'config.json')
             cfg = settings.load_config()
             target = str(executable.parent / 'data' / 'lumina.db')
             self.assertEqual(cfg['db_path'], target)
@@ -562,7 +564,7 @@ class ConfigTests(unittest.TestCase):
             self.assertEqual(settings.load_config(stable)['db_path'], cfg['db_path'])
             cfg['autostart'] = True
             settings.save_config(cfg)
-            (bundle / 'config.example.json').unlink()
+            (bundle / 'config.json').unlink()
             os.chdir(executable.parent)
             self.assertEqual(settings.load_config(), cfg)
         self.assertEqual(local_config.read_bytes(), local_before)
@@ -586,7 +588,7 @@ class ConfigTests(unittest.TestCase):
     def test_frozen_database_is_created_next_to_exe(self):
         executable = self.root / 'portable' / 'Lumina.exe'
         bundle = self.root / 'unpack'
-        self.write_config(bundle / 'config.example.json', 'data/lumina.db')
+        self.write_config(bundle / 'config.json', 'data/lumina.db')
         (bundle / 'data').mkdir()
         (bundle / 'data' / 'schema.sql').write_bytes(
             (Path(__file__).resolve().parent.parent / 'data' / 'schema.sql').read_bytes())
@@ -604,7 +606,7 @@ class ConfigTests(unittest.TestCase):
                 self.assertFalse((bundle / 'data' / 'lumina.db').exists())
                 self.assertFalse((executable.parent / 'config.json').exists())
                 self.assertTrue(
-                    (executable.parent / 'data' / 'settings.json').is_file())
+                    (executable.parent / 'data' / 'config.json').is_file())
             finally:
                 db.close()
 

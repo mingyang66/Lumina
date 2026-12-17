@@ -22,9 +22,9 @@ Windows 剪贴板管理器。常驻托盘，自动记录文本 / 图片 / 文件
 .venv\Scripts\python.exe main.py
 ```
 
-首次运行会在项目根生成 `config.json`（从 `config.example.json` 复制，模板里
-`db_path` 是相对路径），之后所有设置改动都写回它。仓库**不跟踪** `config.json`
-—— 它会变，而且含有密匣的密钥材料。
+首次运行会按代码内置默认值在项目根生成 `config.json`（`db_path` 是相对路径
+`data/lumina.db`），之后所有设置改动都写回它。仓库**不跟踪** `config.json`
+—— 它会变，而且可能含有密匣的密钥材料。
 
 环境有问题先跑自检，别靠猜：
 
@@ -775,9 +775,9 @@ py.exe -m PyInstaller --clean --noconfirm --onefile --windowed --name "Lumina" `
     main.py
 ```
 
-这条命令生成 `dist/Lumina.exe`。打包前请确认 `config.json` 是当前要发布的干净配置：`db_path` 使用相对路径 `data/lumina.db`，且不包含本机的密匣密钥信封。
+这条命令生成 `dist/Lumina.exe`。打包前请确认 `config.json` 是当前要发布的干净配置：`db_path` 使用相对路径 `data/lumina.db`，且不包含本机的密匣密钥信封。若仓库里还没有 `config.json`，先运行一次 `.venv\Scripts\python.exe main.py`，程序会按内置默认配置生成它。
 
-日常发布也可以使用仓库自带的 `Lumina.spec`（规格里的数据文件使用 `config.example.json`）：
+日常发布也可以使用仓库自带的 `Lumina.spec`（规格里的数据文件使用 `config.json`）：
 
 ```powershell
 py.exe -m PyInstaller --clean --noconfirm Lumina.spec
@@ -789,13 +789,13 @@ py.exe -m PyInstaller --clean --noconfirm Lumina.spec
 |---|---|
 | `icon='lumina-app.ico'` | exe 在资源管理器/任务栏的图标 |
 | `version='version_info.txt'` | 文件版本号（0.1.0），属性面板可见 |
-| `datas=[('config.example.json','.'), ('data/schema.sql','data')]` | 只带配置**模板**与建表脚本 |
+| `datas=[('config.json','.'), ('data/schema.sql','data')]` | 只带当前配置与建表脚本 |
 | `hiddenimports=[..., 'pytesseract']` | 截图提取文字用；该导入在函数内部，PyInstaller 需要显式声明 |
 
-> **内嵌的 `config.json` / `config.example.json` 只作为初始模板，exe 同级不会再生成 `config.json`。**
-> 完整命令用 `--add-data "config.json;."` 把当前配置作为初始模板打进 exe；`Lumina.spec`
-> 则使用 `config.example.json`。首次启动时，`settings.load_config()` 会从包内读取初始模板，
-> 并把可写的运行期配置写到 **exe 同级的 `data\settings.json`**；之后闹钟、面板尺寸、
+> **内嵌的 `config.json` 只作为初始模板，exe 根目录不会再生成 `config.json`；运行期副本放在 exe 同级的 `data` 目录。**
+> 完整命令与 `Lumina.spec` 都通过 `--add-data "config.json;."` / `datas` 把当前配置作为初始模板打进 exe。
+> 首次启动时，`settings.load_config()` 会从包内读取初始模板，
+> 并把可写的运行期配置写到 **exe 同级的 `data\config.json`**；之后闹钟、面板尺寸、
 > 密匣密钥信封等修改都保存在这里。因此打包前必须确认打入的配置是干净的发布模板
 > （`db_path` 为相对路径 `data/lumina.db`，且不含本机的 `salt` / `wrapped_key`）。
 >
@@ -964,7 +964,7 @@ Database path is configured by `db_path` in the active configuration and resolve
 
 For source runs, relative `db_path` values are resolved against the project `config.json` directory. For packaged runs, they are resolved against the exe directory (so the default `data/lumina.db` becomes `<exe directory>/data/lumina.db`). Lumina does not search other historical database locations.
 
-In source runs, the default configuration is the project's `config.json`. In packaged runs, `config.json` stays embedded inside the exe as the initial defaults; mutable settings are written to `<exe directory>/data/settings.json`, so no `config.json` is created next to the exe. With the template's relative `db_path`, the database is created at `<exe directory>/data/lumina.db`; the exe directory must be writable for the database and its `file_store`.
+In source runs, the default configuration is the project's `config.json`. In packaged runs, `config.json` stays embedded inside the exe as the initial defaults; mutable settings are written to `<exe directory>/data/config.json`, so no `config.json` is created at the exe root. With the template's relative `db_path`, the database is created at `<exe directory>/data/lumina.db`; the exe directory must be writable for the database and its `file_store`.
 
 Screenshot annotations use only these complete tuples:
 
