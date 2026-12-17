@@ -26,9 +26,7 @@ class LuminaApp:
         config = _resolve_db_path(config, self.config_path)
         self.config = config
         self.db = Database(config["db_path"])
-        self.db.init_schema(
-            encrypted_finances=True,
-            reset_financial_data=not bool(config.get("money_crypto")))
+        self.db.init_schema(encrypted_finances=True)
         self.ui = UiServer(self.db, config, actions=self)
         self.listener = ClipboardListener(
             on_text=self._on_text,
@@ -100,11 +98,7 @@ class LuminaApp:
             try:
                 size = os.path.getsize(path)
                 max_bytes = int(self.config.get("max_file_mb", 100)) * 1024 * 1024
-                if max_bytes > 0 and size > max_bytes:
-                    raise ValueError(f"file exceeds {max_bytes // 1024 // 1024} MB limit")
-                with open(path, "rb") as stream:
-                    data = stream.read()
-                if self.db.complete_file(clip_id, data):
+                if self.db.complete_file_from_path(clip_id, path, max_bytes):
                     self._log(f"file #{clip_id} archived ({size // 1024} KB)")
             except Exception as exc:
                 self.db.fail_file(clip_id, exc)
@@ -280,14 +274,17 @@ class LuminaApp:
         interval = max(1, int(self.config.get("cleanup_interval_minutes", 60))) * 60
         try:
             while not self._stop.wait(interval):
-                deleted = self.db.cleanup(
-                    self.config.get("retention_days", 30),
-                    self.config.get("max_rows", 5000),
-                )
-                if deleted:
-                    log.info("cleanup: removed %s expired record(s)", deleted)
+                try:
+                    deleted = self.db.cleanup(
+                        self.config.get("retention_days", 30),
+                        self.config.get("max_rows", 5000),
+                    )
+                    if deleted:
+                        log.info("cleanup: removed %s expired record(s)", deleted)
+                except Exception:
+                    log.exception("cleanup failed; will retry next interval")
         except Exception:
-            traceback.print_exc()
+            log.exception("cleanup scheduler stopped")
         finally:
             self.db.close()
 

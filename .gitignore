@@ -20,6 +20,9 @@ data/*
 Thumbs.db
 .DS_Store
 
+# Local user configuration and secret key envelope
+config.json
+
 # IDE
 .vscode/
 .idea/

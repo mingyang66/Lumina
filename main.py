@@ -1,4 +1,5 @@
 import argparse
+import logging
 import os
 import sys
 
@@ -10,8 +11,16 @@ from lumina.settings import default_config_path, load_config
 def cmd_run(cfg, config_path=None):
     from lumina.log_setup import configure
     configure()
-    from lumina.application import LuminaApp
-    LuminaApp(cfg, config_path).start()
+    from lumina.single_instance import APP_MUTEX_NAME, SingleInstance
+    instance = SingleInstance(APP_MUTEX_NAME)
+    if not instance.acquire():
+        logging.getLogger(__name__).info("Lumina is already running; exiting")
+        return
+    try:
+        from lumina.application import LuminaApp
+        LuminaApp(cfg, config_path).start()
+    finally:
+        instance.close()
 
 
 def cmd_doctor(cfg, config_path):

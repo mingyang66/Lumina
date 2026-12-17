@@ -850,7 +850,7 @@ This is the only user-defined table in the database. It stores all clipboard ent
 | `created_at` | TEXT | NOT NULL, DEFAULT `(datetime('now','localtime'))` | Creation timestamp |
 | `pinned` | INTEGER | NOT NULL, DEFAULT 0 | Whether the entry is pinned (1) or not (0) |
 | `tags` | TEXT | NOT NULL, DEFAULT '' | Comma-separated user tags for filtering |
-| `category` | TEXT | NOT NULL, DEFAULT '' | Classification: `text`, `code`, `link`, `image`, or `file` |
+| `category` | TEXT | NOT NULL, CHECK(non-empty) | Classification: `text`, `code`, `link`, `image`, or `file` |
 
 ### Current-format initialization
 
@@ -892,7 +892,7 @@ These are **implementation details** managed by SQLite; users should not interac
   只在用户主动打开密匣窗口时读写，不参与剪贴历史的任何流程。
 - `sqlite_sequence` 是 SQLite 自动创建的系统表，用于支持 `AUTOINCREMENT`，通常不需要手动查询。
 - `clipboard_fts` 及其内部表是全文搜索功能的组件。如果搜索可用（取决于 FTS5 编译情况），它们会在 `init_schema()` 中自动创建；否则应用会退回到 LIKE 方式模糊查询。
-- 当前表和索引由 `lumina/database.py` 的 `init_schema()` 初始化；不再支持旧表结构自动迁移。
+- 当前表和索引集中定义在 `data/schema.sql`，由 `init_schema()` 加载；不再支持旧表结构自动迁移。
 
 ## Data Operations
 
@@ -902,21 +902,24 @@ These are **implementation details** managed by SQLite; users should not interac
 - `add_image(png, source)` — Stores raw PNG image data
 - `add_file_pending(path, source)` — Records one file's metadata for asynchronous archiving
 - `complete_file(clip_id, data)` — Stores file data in `data` or an independent disk archive
+- `complete_file_from_path(clip_id, path, max_bytes=0)` — Archives directly from a path; files larger than 10 MiB are streamed into the on-disk store without loading the whole file into memory
 - `fail_file(clip_id, error)` — Marks a failed file archive
 
 ### Querying
 
 - `list_recent(n=20)` — Returns newest clips ordered by creation time
-- `search(query, n=20)` — Full-text search (if available) or LIKE fallback
+- `search(query, n=20)` / `count(query)` — Share one FTS/LIKE query plan; short queries and `%` / `_` are matched literally
 - `get(clip_id)` — Retrieve a specific clip by ID
 - `get_text(clip_id)` — Lightweight read without the image BLOB
 
 ### Maintenance
 
-- `cleanup(retention_days, max_rows)` — Delete old/unpinned clips based on age or count
+- `cleanup(retention_days, max_rows)` — Deletes old/unpinned clips, then reclaims free pages with `incremental_vacuum` on fresh databases (`auto_vacuum=INCREMENTAL`)
 - `set_pinned(clip_id, pinned)` — Toggle pin status
 - `set_tags(clip_id, tags)` — Update tags for a clip
 - `delete(clip_id)` — Remove a clip permanently
+
+The background monitor owns a Windows named mutex (`Local\Lumina-ClipboardMonitor`). A second launch logs that Lumina is already running and exits instead of registering a duplicate clipboard listener.
 
 ## Current Format Only
 

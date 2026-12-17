@@ -39,6 +39,7 @@ SKIP_REASON = '本机 Tk 不可用'
 class DatabaseOffsetTests(unittest.TestCase):
     def setUp(self):
         import tempfile
+
         from lumina.database import Database
         self.temp = tempfile.TemporaryDirectory()
         self.db = Database(str(Path(self.temp.name) / 'paging.db'))

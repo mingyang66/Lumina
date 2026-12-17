@@ -16,6 +16,7 @@ METHOD_NAMES = {
     '_layout_diff_banner', '_sync_diff_banner', '_fit_text', '_sync_theme',
     '_diff_role', '_diff_color', '_draw_diff_marker', '_render_list',
     '_close_diff_session', '_view_diff', '_card_margin', '_scrollbar_gutter',
+    '_set_status',
 }
 # 这些方法在运行期会读类常量，必须一起抽出来，否则重组出的类里 `NameError`。
 CONST_NAMES = {

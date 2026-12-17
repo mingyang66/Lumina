@@ -176,7 +176,8 @@ class FakeWidget:
 
 
 FakeTk = types.SimpleNamespace(
-    Frame=FakeWidget, Label=FakeWidget, Text=FakeWidget, Canvas=FakeWidget)
+    Frame=FakeWidget, Label=FakeWidget, Text=FakeWidget, Canvas=FakeWidget,
+    Entry=FakeWidget)
 
 
 class FakeThreads:

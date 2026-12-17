@@ -1,29 +1,10 @@
 import hashlib
 import logging
 import os
-import re
 import sqlite3
 import sys
 import threading
 import uuid
-from contextlib import closing
-from datetime import datetime
-
-LEDGER_TABLE_SQL = """
-CREATE TABLE IF NOT EXISTS ledger_entry (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    kind TEXT NOT NULL CHECK(kind IN ('expense','income','transfer','refund')),
-    amount_cents INTEGER NOT NULL,
-    category TEXT NOT NULL CHECK(length(trim(category)) > 0),
-    account TEXT NOT NULL CHECK(length(trim(account)) > 0),
-    entry_date TEXT NOT NULL CHECK(entry_date GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]'),
-    note TEXT NOT NULL DEFAULT '',
-    created_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),
-    CHECK((typeof(amount_cents)='integer' AND amount_cents > 0
-           AND amount_cents <= 99999999999)
-       OR (typeof(amount_cents)='blob' AND length(amount_cents) BETWEEN 29 AND 39))
-);
-"""
 
 FILE_STORE_DIR = "file_store"
 FILE_STORE_THRESHOLD = 10 * 1024 * 1024  # 10 MiB
@@ -114,13 +95,32 @@ class Database:
             logging.getLogger(__name__).warning(
                 "归档文件回收失败，待后续回收: %s", path, exc_info=True)
 
-    def _store_file_on_disk(self, clip_id, data):
+    def _new_store_path(self, clip_id):
         os.makedirs(self._file_store_dir, exist_ok=True)
         relative = os.path.join(FILE_STORE_DIR, f"{clip_id}_{uuid.uuid4().hex}.bin")
-        store_path = self.resolve_file_path(relative)
+        return relative, self.resolve_file_path(relative)
+
+    def _store_file_on_disk(self, clip_id, data):
+        relative, store_path = self._new_store_path(clip_id)
         try:
             with open(store_path, "xb") as stream:
                 stream.write(data)
+        except Exception:
+            if os.path.isfile(store_path):
+                os.remove(store_path)
+            raise
+        return relative
+
+    def _store_file_from_path(self, clip_id, source_path, max_bytes=0):
+        relative, store_path = self._new_store_path(clip_id)
+        total = 0
+        try:
+            with open(source_path, "rb") as source, open(store_path, "xb") as target:
+                while chunk := source.read(1024 * 1024):
+                    total += len(chunk)
+                    if max_bytes and max_bytes > 0 and total > max_bytes:
+                        raise ValueError(f"file exceeds {max_bytes} bytes limit")
+                    target.write(chunk)
         except Exception:
             if os.path.isfile(store_path):
                 os.remove(store_path)
@@ -135,23 +135,15 @@ class Database:
                 os.makedirs(os.path.dirname(self.path), exist_ok=True)
             conn = sqlite3.connect(self.path, timeout=30)
             conn.row_factory = sqlite3.Row
+            # 新库直接启用增量回收；释放记录后只需 incremental_vacuum，
+            # 不再留下长期不收缩的数据库文件。已有库需 VACUUM 才能切换模式。
+            conn.execute("PRAGMA auto_vacuum=INCREMENTAL")
             conn.execute("PRAGMA journal_mode=WAL")
             conn.execute("PRAGMA synchronous=NORMAL")
             conn.execute("PRAGMA temp_store=MEMORY")
             conn.execute("PRAGMA busy_timeout=30000")
             self._local.conn = conn
         return conn
-
-    @staticmethod
-    def _schema_statements(schema):
-        statement = ''
-        for line in schema.splitlines(keepends=True):
-            statement += line
-            if sqlite3.complete_statement(statement):
-                yield statement
-                statement = ''
-        if statement.strip():
-            yield statement
 
     def unlock_financial_data(self, data_key):
         if not isinstance(data_key, bytes) or len(data_key) != 32:
@@ -187,60 +179,6 @@ class Database:
             record[field] = record[field] / 100
         return record
 
-    def _migrate_ledger_schema(self):
-        conn = self.conn
-        removed = {'to_account', 'refund_of'}
-        columns = {row['name'] for row in conn.execute('PRAGMA table_info(ledger_entry)')}
-        if not columns & removed:
-            return
-        if conn.in_transaction:
-            raise RuntimeError('记账迁移须在无活动事务时初始化')
-        if self.path != ':memory:' and not self._financial_encryption_enabled:
-            stamp = datetime.now().strftime('%Y%m%d_%H%M%S_%f')
-            backup_path = self.path + '.ledger_schema_backup_' + stamp + '.sqlite3'
-            # 普通兼容迁移保留旧行为；财务加密模式明确不生成明文备份。
-            with open(backup_path, 'xb'):
-                pass
-            with closing(sqlite3.connect(backup_path)) as backup:
-                conn.backup(backup)
-        try:
-            conn.execute('BEGIN IMMEDIATE')
-            columns = {row['name'] for row in conn.execute('PRAGMA table_info(ledger_entry)')}
-            if columns & removed:
-                indexes = conn.execute(
-                    "SELECT sql FROM sqlite_master WHERE type='index' "
-                    "AND tbl_name='ledger_entry' AND sql IS NOT NULL").fetchall()
-                triggers = conn.execute(
-                    "SELECT sql FROM sqlite_master WHERE type='trigger' "
-                    "AND tbl_name='ledger_entry'").fetchall()
-                sequence = conn.execute(
-                    "SELECT seq FROM sqlite_sequence WHERE name='ledger_entry'").fetchone()
-                conn.execute(LEDGER_TABLE_SQL.replace('ledger_entry', 'ledger_entry_migration', 1))
-                from .ledger_tools import RECORD_FIELDS
-                fields = ', '.join(('id', *RECORD_FIELDS, 'created_at'))
-                conn.execute(f'INSERT INTO ledger_entry_migration ({fields}) '
-                             f'SELECT {fields} FROM ledger_entry')
-                conn.execute('DROP TABLE ledger_entry')
-                conn.execute('ALTER TABLE ledger_entry_migration RENAME TO ledger_entry')
-                for row in indexes:
-                    if not re.search(r'\b(?:to_account|refund_of)\b', row['sql'], re.I):
-                        conn.execute(row['sql'])
-                for row in triggers:
-                    conn.execute(row['sql'])
-                if sequence is not None:
-                    current = conn.execute(
-                        "SELECT seq FROM sqlite_sequence WHERE name='ledger_entry'").fetchone()
-                    if current is None:
-                        conn.execute("INSERT INTO sqlite_sequence(name, seq) VALUES ('ledger_entry', ?)",
-                                     (sequence['seq'],))
-                    else:
-                        conn.execute("UPDATE sqlite_sequence SET seq=max(seq, ?) "
-                                     "WHERE name='ledger_entry'", (sequence['seq'],))
-            conn.commit()
-        except Exception:
-            conn.rollback()
-            raise
-
     def init_schema(self, *, encrypted_finances=False, reset_financial_data=False):
         self._financial_encryption_enabled = bool(encrypted_finances)
         conn = self.conn
@@ -257,36 +195,7 @@ class Database:
             except Exception:
                 conn.rollback()
                 raise
-        elif self._financial_encryption_enabled:
-            encrypted_schema_checks = {
-                "ledger_entry": "typeof(amount_cents)='blob'",
-                "vault_deposit": "typeof(principal)='blob'",
-            }
-            for table, required_check in encrypted_schema_checks.items():
-                schema_row = conn.execute(
-                    "SELECT sql FROM sqlite_master WHERE type='table' AND name=?", (table,)
-                ).fetchone()
-                if schema_row and required_check not in (schema_row["sql"] or "").lower():
-                    raise RuntimeError(
-                        f"{table} 尚未切换到金额密文结构；拒绝在不安全状态下继续启动")
-        schema = self._load_schema()
-        self._migrate_ledger_schema()
-        statements = []
-        for statement in self._schema_statements(schema):
-            sql = re.sub(r'--[^\n]*', '', statement).strip()
-            if re.match(r'CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?ledger_entry\s*\(', sql, re.I):
-                statements.append(LEDGER_TABLE_SQL)
-            elif (re.match(r'CREATE\s+(?:UNIQUE\s+)?INDEX\b', sql, re.I)
-                  and re.search(r'\bON\s+ledger_entry\b', sql, re.I)
-                  and re.search(r'\b(?:to_account|refund_of)\b', sql, re.I)):
-                continue
-            else:
-                statements.append(statement)
-        self.conn.executescript('\n'.join(statements))
-        self.conn.execute(
-            "CREATE INDEX IF NOT EXISTS idx_clipboard_pinned ON clipboard(pinned)")
-        self.conn.execute(
-            "CREATE INDEX IF NOT EXISTS idx_clipboard_category ON clipboard(category)")
+        self.conn.executescript(self._load_schema())
         self._init_fts()
         self.conn.commit()
         if reset_financial_data and self.path != ":memory:":
@@ -406,6 +315,42 @@ class Database:
             self.conn.rollback()
             self._remove_stored_file(new_path)
             raise
+        self._reclaim_free_pages()
+        self._remove_stored_file(row['file_path'])
+        return True
+
+    def complete_file_from_path(self, clip_id, source_path, max_bytes=0):
+        """归档剪贴板文件；大文件直接流式写入 file_store，不先整块读入内存。"""
+        size = os.path.getsize(source_path)
+        if max_bytes and max_bytes > 0 and size > max_bytes:
+            raise ValueError(f"file exceeds {max_bytes} bytes limit")
+        if self.path == ":memory:" or size <= FILE_STORE_THRESHOLD:
+            with open(source_path, "rb") as stream:
+                data = stream.read()
+            if max_bytes and max_bytes > 0 and len(data) > max_bytes:
+                raise ValueError(f"file exceeds {max_bytes} bytes limit")
+            return self.complete_file(clip_id, data)
+
+        new_path = ''
+        try:
+            new_path = self._store_file_from_path(clip_id, source_path, max_bytes)
+            self.conn.execute("BEGIN IMMEDIATE")
+            row = self.conn.execute(
+                "SELECT file_path FROM clipboard WHERE id=? AND category='file'",
+                (clip_id,)).fetchone()
+            if row is None:
+                self.conn.rollback()
+                self._remove_stored_file(new_path)
+                return False
+            self.conn.execute(
+                "UPDATE clipboard SET data=NULL, file_path=?, file_status='ready' WHERE id=?",
+                (new_path, clip_id))
+            self.conn.commit()
+        except Exception:
+            self.conn.rollback()
+            self._remove_stored_file(new_path)
+            raise
+        self._reclaim_free_pages()
         self._remove_stored_file(row['file_path'])
         return True
 
@@ -413,6 +358,15 @@ class Database:
         with self.conn:
             self.conn.execute(
                 "UPDATE clipboard SET file_status='failed' WHERE id=?", (clip_id,))
+
+    def _reclaim_free_pages(self):
+        """Shrink an incremental-auto-vacuum database without a full VACUUM."""
+        try:
+            # 该 PRAGMA 每释放一页返回一行；必须取尽结果集才会执行完。
+            self.conn.execute("PRAGMA incremental_vacuum").fetchall()
+        except sqlite3.Error:
+            logging.getLogger(__name__).warning(
+                "释放 SQLite 空闲页失败，将在下次清理重试", exc_info=True)
 
     def cleanup(self, retention_days, max_rows):
         deleted = 0
@@ -455,6 +409,8 @@ class Database:
         except Exception:
             self.conn.rollback()
             raise
+        if deleted:
+            self._reclaim_free_pages()
         for fp in old_files:
             self._remove_stored_file(fp)
         self.checkpoint()
@@ -464,25 +420,16 @@ class Database:
     def _filter_clauses(category, pinned, alias=""):
         """收藏/分类筛选条件，供下推到 SQL 复用。
 
-        历史上列表页是「先取最近 N 条、再在内存里筛选」，导致收藏等匹配记录
-        被后续新记录挤出窗口后凭空"消失"（库中仍在，界面看不到）。筛选必须
-        在 SQL 层完成，LIMIT 才会作用在匹配集合上。
-
-        category 为空串时的归类与面板 _cat_of 保持一致（按 kind 兜底），
-        否则 SQL 结果集会与 UI 语义出现偏差。
+        筛选必须在 SQL 层完成，LIMIT 才会作用在匹配集合上；新库由 schema
+        保证 category 非空，分类索引可直接命中。
         """
         prefix = f"{alias}." if alias else ""
         clauses, params = [], []
         if pinned:
             clauses.append(f"{prefix}pinned=1")
         elif category:
-            if category in ("text", "image"):
-                clauses.append(f"({prefix}category=? OR "
-                               f"({prefix}category='' AND {prefix}kind=?))")
-                params.extend((category, category))
-            else:
-                clauses.append(f"{prefix}category=?")
-                params.append(category)
+            clauses.append(f"{prefix}category=?")
+            params.append(category)
         return clauses, params
 
     def list_recent(self, n=20, category=None, pinned=False, offset=0):
@@ -494,46 +441,63 @@ class Database:
             (*params, n, offset),
         ).fetchall()
 
-    def search(self, query, n=20, category=None, pinned=False, offset=0):
+    @staticmethod
+    def _like_pattern(query):
+        """把用户输入当字面子串；`%` / `_` 不再充当通配符。"""
+        escaped = (query.replace("\\", "\\\\")
+                   .replace("%", "\\%")
+                   .replace("_", "\\_"))
+        return f"%{escaped}%"
+
+    def _search_plan(self, query):
+        """列表和计数共用同一查询后端，避免两边命中集合不一致。"""
         query = (query or "").strip()
         if not query:
+            return None, None
+        if self._fts and len(query) >= 3:
+            return "fts", '"' + query.replace('"', '""') + '"'
+        return "like", self._like_pattern(query)
+
+    def search(self, query, n=20, category=None, pinned=False, offset=0):
+        mode, value = self._search_plan(query)
+        if mode is None:
             return []
         clauses, params = self._filter_clauses(category, pinned, alias="c")
         extra = " AND " + " AND ".join(clauses) if clauses else ""
-        if self._fts and len(query) >= 3:
-            match = '"' + query.replace('"', '""') + '"'
+        if mode == "fts":
             return self.conn.execute(
                 f"SELECT {JOIN_COLUMNS} "
                 "FROM clipboard_fts f JOIN clipboard c ON c.id = f.rowid "
                 f"WHERE clipboard_fts MATCH ?{extra} "
                 "ORDER BY c.created_at DESC, c.id DESC LIMIT ? OFFSET ?",
-                (match, *params, n, offset),
+                (value, *params, n, offset),
             ).fetchall()
-        like = f"%{query}%"
         return self.conn.execute(
             f"SELECT {LIST_COLUMNS} FROM clipboard c "
-            f"WHERE (c.content LIKE ? OR c.tags LIKE ? OR c.source LIKE ?){extra} "
+            "WHERE (c.content LIKE ? ESCAPE '\\' OR c.tags LIKE ? ESCAPE '\\' "
+            f"OR c.source LIKE ? ESCAPE '\\'){extra} "
             "ORDER BY c.created_at DESC, c.id DESC LIMIT ? OFFSET ?",
-            (like, like, like, *params, n, offset),
+            (value, value, value, *params, n, offset),
         ).fetchall()
 
     def count(self, query="", category=None, pinned=False):
         """Count records for the history status line."""
-        clauses = []
-        params = []
-        query = (query or "").strip()
-        if query:
-            like = f"%{query}%"
-            clauses.append("(content LIKE ? OR tags LIKE ? OR source LIKE ?)")
-            params.extend((like, like, like))
-        if pinned:
-            clauses.append("pinned=1")
-        elif category:
-            clauses.append("category=?")
-            params.append(category)
+        mode, value = self._search_plan(query)
+        clauses, params = self._filter_clauses(category, pinned, alias="c")
+        if mode == "fts":
+            clauses.append("clipboard_fts MATCH ?")
+            params.append(value)
+            source = "clipboard_fts f JOIN clipboard c ON c.id = f.rowid"
+        else:
+            if mode == "like":
+                clauses.append(
+                    "(c.content LIKE ? ESCAPE '\\' OR c.tags LIKE ? ESCAPE '\\' "
+                    "OR c.source LIKE ? ESCAPE '\\')")
+                params.extend((value, value, value))
+            source = "clipboard c"
         where = " WHERE " + " AND ".join(clauses) if clauses else ""
         return self.conn.execute(
-            "SELECT COUNT(*) FROM clipboard" + where, params).fetchone()[0]
+            f"SELECT COUNT(*) FROM {source}{where}", params).fetchone()[0]
 
     def set_pinned(self, clip_id, pinned=True):
         with self.conn:
@@ -560,9 +524,13 @@ class Database:
         except Exception:
             self.conn.rollback()
             raise
+        deleted = cur.rowcount > 0
+        if deleted:
+            self._reclaim_free_pages()
+            self.checkpoint()
         if row:
             self._remove_stored_file(row['file_path'])
-        return cur.rowcount > 0
+        return deleted
 
     def checkpoint(self):
         self.conn.execute("PRAGMA wal_checkpoint(PASSIVE)")

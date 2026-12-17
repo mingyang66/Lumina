@@ -101,14 +101,12 @@ class StorageTests(unittest.TestCase):
         finally:
             db.close()
 
-    def test_initialization_does_not_backfill_records(self):
+    def test_clipboard_category_must_be_non_empty(self):
         clip = self.pending()
-        with self.db.conn:
-            self.db.conn.execute("UPDATE clipboard SET category='', data=? WHERE id=?", (b'raw', clip))
-        self.db.init_schema()
-        self.assertEqual(self.db.get(clip)['category'], '')
-        self.assertEqual(self.db.get(clip)['file_status'], 'pending')
-        self.assertEqual(self.db.get(clip)['data'], b'raw')
+        with self.assertRaises(sqlite3.IntegrityError):
+            with self.db.conn:
+                self.db.conn.execute(
+                    "UPDATE clipboard SET category='' WHERE id=?", (clip,))
 
     def test_file_archive_threshold_is_ten_mib(self):
         from lumina.database import FILE_STORE_THRESHOLD
@@ -126,6 +124,62 @@ class StorageTests(unittest.TestCase):
         self.assertIsNone(row['data'])
         archived = Path(self.db.resolve_file_path(row['file_path']))
         self.assertEqual(archived.read_bytes(), data)
+
+    def test_complete_file_from_path_streams_large_files(self):
+        clip = self.pending('stream-source')
+        source = self.root / 'stream-source'
+        payload = b'0123456789' * 10
+        source.write_bytes(payload)
+        with patch('lumina.database.FILE_STORE_THRESHOLD', 16):
+            self.assertTrue(self.db.complete_file_from_path(
+                clip, str(source), max_bytes=len(payload)))
+        row = self.db.get(clip)
+        self.assertIsNone(row['data'])
+        self.assertEqual(row['file_status'], 'ready')
+        archived = Path(self.db.resolve_file_path(row['file_path']))
+        self.assertEqual(archived.read_bytes(), payload)
+        self.assertTrue(self.db.delete(clip))
+        self.assertFalse(archived.exists())
+
+    def test_complete_file_from_path_rejects_oversize_and_missing_rows(self):
+        source = self.root / 'too-big'
+        source.write_bytes(b'x' * 33)
+        clip = self.pending('too-big')
+        with patch('lumina.database.FILE_STORE_THRESHOLD', 16):
+            with self.assertRaisesRegex(ValueError, 'bytes limit'):
+                self.db.complete_file_from_path(clip, str(source), max_bytes=32)
+        self.assertEqual(self.db.get(clip)['file_status'], 'pending')
+
+        gone = self.pending('gone')
+        self.assertTrue(self.db.delete(gone))
+        with patch('lumina.database.FILE_STORE_THRESHOLD', 16):
+            self.assertFalse(self.db.complete_file_from_path(
+                gone, str(source), max_bytes=100))
+        store = self.root / 'file_store'
+        self.assertEqual(list(store.iterdir()) if store.exists() else [], [])
+
+    def test_cleanup_reclaims_free_pages_on_fresh_database(self):
+        self.assertEqual(self.db.conn.execute('PRAGMA auto_vacuum').fetchone()[0], 2)
+        clip = self.db.add_image(b'x' * (512 * 1024))
+        with self.db.conn:
+            self.db.conn.execute(
+                "UPDATE clipboard SET created_at='2000-01-01' WHERE id=?", (clip,))
+        self.db.conn.execute('PRAGMA wal_checkpoint(TRUNCATE)')
+        size_before = os.path.getsize(self.db.path)
+        self.assertEqual(self.db.cleanup(1, 0), 1)
+        self.db.conn.execute('PRAGMA wal_checkpoint(TRUNCATE)')
+        self.assertLess(os.path.getsize(self.db.path), size_before // 2)
+        self.assertEqual(
+            self.db.conn.execute('PRAGMA freelist_count').fetchone()[0], 0)
+
+    def test_manual_delete_reclaims_free_pages(self):
+        clip = self.db.add_image(b'x' * (512 * 1024))
+        self.db.conn.execute('PRAGMA wal_checkpoint(TRUNCATE)')
+        size_before = os.path.getsize(self.db.path)
+        self.assertTrue(self.db.delete(clip))
+        self.assertLess(os.path.getsize(self.db.path), size_before // 2)
+        self.assertEqual(
+            self.db.conn.execute('PRAGMA freelist_count').fetchone()[0], 0)
 
     def test_delete_and_replace_archive(self):
         with patch('lumina.database.FILE_STORE_THRESHOLD', 1):
@@ -394,14 +448,12 @@ class StorageTests(unittest.TestCase):
         rows = self.db.search('needle', 60, category='code')
         self.assertEqual([r['id'] for r in rows], [code_id])
 
-    def test_category_filter_matches_empty_category_fallback(self):
-        """category 为空串时按 kind 归类，SQL 下推需与面板 _cat_of 语义一致。"""
-        clip = self.db.add_text('无分类文本')
-        with self.db.conn:
-            self.db.conn.execute("UPDATE clipboard SET category='' WHERE id=?", (clip,))
-        rows = self.db.list_recent(60, category='text')
-        self.assertIn(clip, [r['id'] for r in rows])
-        self.assertNotIn(clip, [r['id'] for r in self.db.list_recent(60, category='code')])
+    def test_category_filter_uses_exact_category(self):
+        clip = self.db.add_text('普通文本', category='text')
+        self.assertIn(clip, [
+            row['id'] for row in self.db.list_recent(60, category='text')])
+        self.assertNotIn(clip, [
+            row['id'] for row in self.db.list_recent(60, category='code')])
 
     def test_empty_export_and_missing_data_nonzero(self):
         cfg = {'db_path': self.db.path}

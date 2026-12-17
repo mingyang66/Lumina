@@ -20,7 +20,8 @@ class FinanceResetTests(unittest.TestCase):
             db.init_schema()
             with db.conn:
                 db.conn.execute(
-                    "INSERT INTO clipboard(kind, content, hash) VALUES('text','保留剪贴板','hash')")
+                    "INSERT INTO clipboard(kind, content, category, hash) "
+                    "VALUES('text','保留剪贴板','text','hash')")
                 bank_id = db.add_vault_bank("旧银行")
                 db.add_vault_deposit(bank_id, "旧存单", 100.0, 1.0, 12, "2027-01-01")
                 db.add_ledger_entry(**build_entry(
@@ -70,7 +71,8 @@ class FinanceResetTests(unittest.TestCase):
             db.init_schema()
             with db.conn:
                 db.conn.execute(
-                    "INSERT INTO clipboard(kind, content, hash) VALUES('text','保留剪贴板','hash')")
+                    "INSERT INTO clipboard(kind, content, category, hash) "
+                    "VALUES('text','保留剪贴板','text','hash')")
                 bank_id = db.add_vault_bank("旧银行")
                 db.add_vault_deposit(bank_id, "旧存单", 100.0, 1.0, 12, "2027-01-01")
             config = {"money_crypto": {"version": 1}, "theme": "dark"}
@@ -100,7 +102,8 @@ class FinanceResetTests(unittest.TestCase):
             db.init_schema()
             with db.conn:
                 db.conn.execute(
-                    "INSERT INTO clipboard(kind, content, hash) VALUES('text','保留剪贴板','hash')")
+                    "INSERT INTO clipboard(kind, content, category, hash) "
+                    "VALUES('text','保留剪贴板','text','hash')")
                 bank_id = db.add_vault_bank("旧银行")
                 db.add_vault_deposit(bank_id, "旧存单", 100.0, 1.0, 12, "2027-01-01")
                 db.add_ledger_entry(**build_entry(
